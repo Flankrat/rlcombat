@@ -17,6 +17,10 @@ import com.seniors.talents.handler.HandlerCommonConfig;
 import com.seniors.talents.registry.RegistryPassives;
 import com.seniors.talents.registry.passive.Passive;
 
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.MultiPlayerGameMode;
 import net.minecraft.client.player.LocalPlayer;
@@ -471,13 +475,36 @@ public class EventHandler {
 	    RenderSystem.disableBlend();
 	}
 
+    // Talents builds disagree on Passive.getLevelRatio's return type: float in the Talents fork this is compiled against,
+    // double in Kettle's Talents. A direct call links to one of them and throws NoSuchMethodError with the other (a
+    // server crash whenever a player with Shield Proficiency blocks), so it's looked up once by name and either works.
+    private static MethodHandle levelRatio;
+
+    private static double getLevelRatio(Passive passive) {
+    	try {
+    		if (levelRatio == null) {
+    			MethodHandle found;
+    			try {
+    				found = MethodHandles.publicLookup().findVirtual(Passive.class, "getLevelRatio", MethodType.methodType(double.class));
+    			} catch (NoSuchMethodException e) {
+    				found = MethodHandles.publicLookup().findVirtual(Passive.class, "getLevelRatio", MethodType.methodType(float.class));
+    			}
+    			// same shape whichever it is: (Passive) -> double
+    			levelRatio = found.asType(MethodType.methodType(double.class, Passive.class));
+    		}
+    		return (double) levelRatio.invokeExact(passive);
+    	} catch (Throwable t) {
+    		return 0; // no ratio: Shield Proficiency just never skips the cooldown
+    	}
+    }
+
     private static void shieldCooldown(int value, Player player) {
     	if (Config.isTalentsLoaded) {
     		float resistChance = HandlerCommonConfig.HANDLER.instance().shieldproficiency;
     		if (RegistryPassives.SHIELD_PROFICIENCY != null) {
     			Passive shield = RegistryPassives.SHIELD_PROFICIENCY.get();
     			if (shield.getLevel(player) > 0) {
-    				if (player.getRandom().nextFloat() < resistChance * (shield.getLevel(player) * shield.getLevelRatio())) {
+    				if (player.getRandom().nextFloat() < resistChance * (shield.getLevel(player) * getLevelRatio(shield))) {
     					return;
     				}
     			}
